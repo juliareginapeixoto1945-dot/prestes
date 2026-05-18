@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 # ============================================
 # WEB APP - CONTROLE DE PRESTES
-# Versão Web com Flask - VERSÃO FINAL CORRIGIDA
+# Versão Web com Flask - VERSÃO FINAL
 # ============================================
-
 import os
 import sys
 from flask import Flask, render_template, request, jsonify, session, redirect, url_for
@@ -26,6 +25,7 @@ print(f"✅ Static existe? {os.path.exists(STATIC_DIR)}")
 app = Flask(__name__, 
             template_folder=TEMPLATE_DIR,
             static_folder=STATIC_DIR)
+
 app.secret_key = 'chave-secreta-muito-segura-para-sessao'
 CORS(app)
 
@@ -41,6 +41,7 @@ if BASE_DIR not in sys.path:
 from backend.core.database import Database
 from backend.core.models import Produto
 from backend.core.busca_ean import BuscaEAN
+from backend.core.auth import verificar_senha, definir_senha, setor_tem_senha
 from backend.modules import prestes
 from backend.modules import falta, estatisticas, excluir, quantidade, listagem
 from backend.modules import cadastro_com_bip_v2
@@ -51,35 +52,24 @@ bip_temp_produtos = []
 # ============================================
 # FUNÇÃO AUXILIAR - VERIFICAR SE PRODUTO ESTÁ RETIRADO
 # ============================================
-
-def produto_esta_retirado(ean: str, setor: str, validade: date = None) -> bool:
-    """
-    Verifica se um produto específico está na lista de prestes retirados
-    Agora considera a data de validade para não remover produtos diferentes
-    """
+def produto_esta_retirado(ean: str, setor: Optional[str], validade: date = None) -> bool:
+    """Verifica se um produto específico está na lista de prestes retirados"""
     from backend.modules.prestes import carregar_prestes_retirados
     
     prestes_retirados = carregar_prestes_retirados()
     validade_str = validade.strftime("%m/%Y") if validade else None
     
     for r in prestes_retirados:
-        if r['ean'] == ean and r['setor'] == setor:
-            # Se o registro tem validade, compara com a do produto
+        if r['ean'] == ean and r.get('setor') == setor:
             if r.get('validade'):
                 if r['validade'] == validade_str:
                     return True
             else:
-                # Registro antigo sem validade - considera retirado apenas se
-                # não houver um produto com data diferente? Por segurança,
-                # vamos manter como estava, mas o script de correção vai arrumar
                 return True
     return False
 
-def remover_da_lista_prestes_retirados(ean: str, setor: str, validade: date = None, descricao: str = None):
-    """
-    Remove um produto específico da lista de prestes retirados.
-    Se validade for fornecida, remove apenas o produto exato.
-    """
+def remover_da_lista_prestes_retirados(ean: str, setor: Optional[str], validade: date = None, descricao: str = None):
+    """Remove um produto específico da lista de prestes retirados"""
     from backend.modules.prestes import carregar_prestes_retirados, salvar_prestes_retirados
     
     prestes_retirados = carregar_prestes_retirados()
@@ -89,16 +79,12 @@ def remover_da_lista_prestes_retirados(ean: str, setor: str, validade: date = No
     removidos = 0
     
     for r in prestes_retirados:
-        if r['ean'] == ean and r['setor'] == setor:
-            # Se tem validade e coincide, remove
+        if r['ean'] == ean and r.get('setor') == setor:
             if validade_str and r.get('validade') == validade_str:
                 removidos += 1
-                print(f"✅ Removido registro específico: {ean} - {validade_str}")
                 continue
-            # Se não tem validade (registro antigo), remove também
             elif not validade_str and not r.get('validade'):
                 removidos += 1
-                print(f"✅ Removido registro antigo: {ean}")
                 continue
         novos_retirados.append(r)
     
@@ -110,7 +96,6 @@ def remover_da_lista_prestes_retirados(ean: str, setor: str, validade: date = No
 # ============================================
 # PÁGINAS HTML
 # ============================================
-
 @app.route('/')
 def index():
     """Página inicial - seleção de setor"""
@@ -156,10 +141,23 @@ def pagina_codigos():
     html = gerar_html_codigos()
     return html
 
+@app.route('/login-setor/<setor>')
+def login_setor(setor):
+    """Página de login para o setor"""
+    return render_template('login_setor.html', setor=setor)
+
+@app.route('/definir-senha')
+def pagina_definir_senha():
+    """Página para definir/alterar senha"""
+    setor = session.get('setor_atual')
+    if not setor:
+        return redirect('/')
+    tem_senha = setor_tem_senha(setor)
+    return render_template('definir_senha.html', setor=setor, tem_senha=tem_senha)
+
 # ============================================
 # API - SETORES
 # ============================================
-
 @app.route('/api/setores', methods=['GET'])
 def api_listar_setores():
     """Retorna lista de setores"""
@@ -189,12 +187,55 @@ def api_criar_setor():
         return jsonify({'erro': 'Erro ao salvar'}), 500
 
 # ============================================
+# API - AUTENTICAÇÃO
+# ============================================
+@app.route('/api/verificar-senha-setor', methods=['POST'])
+def api_verificar_senha_setor():
+    """Verifica se a senha do setor está correta"""
+    data = request.json
+    setor = data.get('setor')
+    senha = data.get('senha', '')
+    
+    if not setor:
+        return jsonify({'erro': 'Setor não informado'}), 400
+    
+    if verificar_senha(setor, senha):
+        session['setor_atual'] = setor
+        return jsonify({'sucesso': True})
+    else:
+        return jsonify({'erro': 'Senha incorreta'}), 401
+
+@app.route('/api/definir-senha-setor', methods=['POST'])
+def api_definir_senha_setor():
+    """Define ou altera a senha de um setor"""
+    setor = session.get('setor_atual')
+    if not setor:
+        return jsonify({'erro': 'Setor não selecionado'}), 400
+    
+    data = request.json
+    nova_senha = data.get('senha', '')
+    
+    if definir_senha(setor, nova_senha):
+        if nova_senha:
+            mensagem = "Senha definida com sucesso!"
+        else:
+            mensagem = "Proteção por senha removida!"
+        return jsonify({'sucesso': True, 'mensagem': mensagem})
+    else:
+        return jsonify({'erro': 'Erro ao salvar senha'}), 500
+
+@app.route('/api/verificar-necessidade-senha/<setor>', methods=['GET'])
+def api_verificar_necessidade_senha(setor):
+    """Verifica se o setor precisa de senha para acesso"""
+    precisa = setor_tem_senha(setor)
+    return jsonify({'precisa_senha': precisa})
+
+# ============================================
 # API - PRODUTOS
 # ============================================
-
 @app.route('/api/produtos', methods=['GET'])
 def api_listar_produtos():
-    """Lista TODOS os produtos do setor (PRESTES RETIRADOS NÃO APARECEM)"""
+    """Lista TODOS os produtos do setor"""
     setor = session.get('setor_atual')
     if not setor:
         return jsonify({'erro': 'Setor não selecionado'}), 400
@@ -202,12 +243,10 @@ def api_listar_produtos():
     db = Database()
     todos_produtos = db.carregar_produtos(setor)
     
-    # Filtra apenas os que NÃO estão retirados
     produtos_filtrados = []
     
     for p in todos_produtos:
         if not produto_esta_retirado(p.ean, setor, p.validade):
-            # Define status e classe para exibição
             from backend.modules.falta import produto_esta_em_falta
             faltas = Database.carregar_faltas()
             em_falta = produto_esta_em_falta(p.descricao, faltas)
@@ -238,7 +277,7 @@ def api_listar_produtos():
 
 @app.route('/api/produtos/ativos', methods=['GET'])
 def api_listar_produtos_ativos():
-    """Lista apenas produtos ATIVOS (não em falta, não retirados)"""
+    """Lista apenas produtos ATIVOS"""
     setor = session.get('setor_atual')
     if not setor:
         return jsonify({'erro': 'Setor não selecionado'}), 400
@@ -276,7 +315,6 @@ def api_buscar_produto(ean):
     db = Database()
     produtos = db.carregar_produtos(setor)
     
-    # Busca no banco local primeiro
     for p in produtos:
         if p.ean == ean:
             return jsonify({
@@ -286,7 +324,6 @@ def api_buscar_produto(ean):
                 'fonte': 'local'
             })
     
-    # Se não encontrou, busca no cache de EANs
     buscador = BuscaEAN()
     descricao = buscador.buscar(ean, tentar_online=True)
     
@@ -301,7 +338,7 @@ def api_buscar_produto(ean):
 
 @app.route('/api/produtos/adicionar', methods=['POST'])
 def api_adicionar_produto():
-    """Adiciona um novo produto - CORRIGIDO: remove da lista de prestes retirados"""
+    """Adiciona um novo produto"""
     setor = session.get('setor_atual')
     if not setor:
         return jsonify({'erro': 'Setor não selecionado'}), 400
@@ -321,8 +358,6 @@ def api_adicionar_produto():
         db = Database()
         todos_produtos = db.carregar_produtos()
         
-        # ========== CORREÇÃO IMPORTANTE ==========
-        # Remove da lista de prestes retirados (específico)
         remover_da_lista_prestes_retirados(ean, setor, data_validade, descricao)
         
         novo_produto = Produto(
@@ -339,13 +374,13 @@ def api_adicionar_produto():
             return jsonify({'sucesso': True})
         else:
             return jsonify({'erro': 'Erro ao salvar'}), 500
-            
+    
     except Exception as e:
         return jsonify({'erro': str(e)}), 500
 
 @app.route('/api/produtos/prestes', methods=['GET'])
 def api_produtos_prestes():
-    """Lista produtos prestes a vencer (excluindo em falta e retirados)"""
+    """Lista produtos prestes a vencer"""
     setor = session.get('setor_atual')
     if not setor:
         return jsonify({'erro': 'Setor não selecionado'}), 400
@@ -401,13 +436,12 @@ def api_retirar_prestes():
     from backend.modules.prestes import adicionar_prestes_retirados
     
     for ean in eans:
-        # Encontra a descrição e validade do produto
         for p in produtos:
             if p.ean == ean:
                 adicionar_prestes_retirados(
                     ean, setor, p.descricao,
                     date.today().strftime("%d/%m/%Y"),
-                    p.mes_ano  # Agora salva a validade
+                    p.mes_ano
                 )
                 break
     
@@ -416,7 +450,6 @@ def api_retirar_prestes():
 # ============================================
 # API - PRECIFICAÇÃO
 # ============================================
-
 @app.route('/api/precificacao/eans', methods=['GET'])
 def api_eans_precificacao():
     """Retorna lista de EANs para precificação"""
@@ -443,7 +476,6 @@ def api_eans_precificacao():
 # ============================================
 # API - PESQUISA POR DATA
 # ============================================
-
 @app.route('/api/produtos/pesquisar', methods=['POST'])
 def api_pesquisar_produtos():
     """Pesquisa produtos por período"""
@@ -491,7 +523,6 @@ def api_pesquisar_produtos():
 # ============================================
 # API - FALTA
 # ============================================
-
 @app.route('/api/falta', methods=['GET'])
 def api_listar_falta():
     """Retorna lista de produtos em falta"""
@@ -540,7 +571,6 @@ def api_limpar_falta():
 # ============================================
 # API - ESTATÍSTICAS
 # ============================================
-
 @app.route('/api/estatisticas', methods=['GET'])
 def api_estatisticas():
     """Retorna estatísticas do setor"""
@@ -548,86 +578,13 @@ def api_estatisticas():
     if not setor:
         return jsonify({'erro': 'Setor não selecionado'}), 400
     
-    db = Database()
-    produtos = db.carregar_produtos(setor)
-    faltas = Database.carregar_faltas()
-    
-    from backend.modules.falta import produto_esta_em_falta
-    
-    hoje = date.today()
-    
-    vencidos = 0
-    prestes = 0
-    ok = 0
-    em_falta_count = 0
-    retirados_count = 0
-    
-    produtos_vencidos = []
-    produtos_prestes = []
-    produtos_em_falta = []
-    
-    for p in produtos:
-        em_falta = produto_esta_em_falta(p.descricao, faltas)
-        retirado = produto_esta_retirado(p.ean, setor, p.validade)
-        
-        if retirado:
-            retirados_count += 1
-            continue
-        
-        if em_falta:
-            em_falta_count += 1
-            produtos_em_falta.append({
-                'ean': p.ean,
-                'descricao': p.descricao,
-                'validade': p.mes_ano,
-                'dias': p.dias_para_vencer
-            })
-        
-        if p.esta_vencido:
-            vencidos += 1
-            if not em_falta:
-                produtos_vencidos.append({
-                    'ean': p.ean,
-                    'descricao': p.descricao,
-                    'validade': p.mes_ano,
-                    'dias': p.dias_para_vencer
-                })
-        elif p.esta_prestes:
-            prestes += 1
-            if not em_falta:
-                produtos_prestes.append({
-                    'ean': p.ean,
-                    'descricao': p.descricao,
-                    'validade': p.mes_ano,
-                    'dias': p.dias_para_vencer
-                })
-        else:
-            if not em_falta:
-                ok += 1
-    
-    produtos_prestes.sort(key=lambda x: x['dias'])
-    produtos_vencidos.sort(key=lambda x: x['dias'])
-    
-    total_ativo = len(produtos) - retirados_count
-    
-    return jsonify({
-        'total': total_ativo,
-        'ativos': total_ativo - em_falta_count,
-        'em_falta': em_falta_count,
-        'vencidos': vencidos,
-        'prestes': prestes,
-        'ok': ok,
-        'prestes_retirados': retirados_count,
-        'dias_prestes': 90,
-        'lista_vencidos': produtos_vencidos[:10],
-        'lista_prestes': produtos_prestes[:10],
-        'lista_falta': produtos_em_falta[:10]
-    })
+    from backend.modules.estatisticas import get_estatisticas
+    stats = get_estatisticas(setor)
+    return jsonify(stats)
 
 # ============================================
 # API - EXCLUSÃO
 # ============================================
-
 @app.route('/api/produtos/excluir/ean', methods=['POST'])
 def api_excluir_por_ean():
     """Exclui produto por EAN"""
@@ -704,7 +661,6 @@ def api_excluir_todos_setor():
 # ============================================
 # API - QUANTIDADE
 # ============================================
-
 @app.route('/api/produtos/adicionar-quantidade', methods=['POST'])
 def api_adicionar_quantidade():
     """Adiciona quantidade a produto existente"""
@@ -732,7 +688,6 @@ def api_adicionar_quantidade():
 # ============================================
 # API - ERROS DO BIP
 # ============================================
-
 @app.route('/api/erros', methods=['GET'])
 def api_listar_erros():
     """Lista erros do bip"""
@@ -767,7 +722,6 @@ def api_resolver_erro():
         db = Database()
         todos_produtos = db.carregar_produtos()
         
-        # Remove da lista de prestes retirados
         remover_da_lista_prestes_retirados(ean, setor, data_validade, descricao)
         
         novo_produto = Produto(
@@ -781,7 +735,6 @@ def api_resolver_erro():
         todos_produtos.append(novo_produto)
         
         if db.salvar_produtos(todos_produtos):
-            # Remove o erro da lista
             from backend.modules.cadastro_com_bip_v2 import carregar_erros, salvar_erros
             erros = carregar_erros()
             novos_erros = [e for e in erros if not (e['ean'] == ean and e['setor'] == setor)]
@@ -813,10 +766,23 @@ def api_descartar_erro():
     
     return jsonify({'sucesso': True})
 
+@app.route('/api/erros/limpar-todos', methods=['POST'])
+def api_limpar_todos_erros():
+    """Limpa todos os erros do bip"""
+    setor = session.get('setor_atual')
+    if not setor:
+        return jsonify({'erro': 'Setor não selecionado'}), 400
+    
+    from backend.modules.cadastro_com_bip_v2 import carregar_erros, salvar_erros
+    erros = carregar_erros()
+    novos_erros = [e for e in erros if e['setor'] != setor]
+    salvar_erros(novos_erros)
+    
+    return jsonify({'sucesso': True})
+
 # ============================================
 # API - BIP (CADASTRO RÁPIDO)
 # ============================================
-
 @app.route('/api/codigos-validade', methods=['GET'])
 def api_codigos_validade():
     """Retorna todos os códigos de validade"""
@@ -828,9 +794,18 @@ def api_processar_bip():
     """Processa um código bipado"""
     data = request.json
     codigo = data.get('codigo', '')
+    estado = data.get('estado', 'AGUARDANDO_PRODUTO')
+    ean_temp = data.get('ean_temp')
+    mes_temp = data.get('mes_temp')
     
     from backend.modules.cadastro_com_bip_v2 import processar_bip_produto
-    resultado = processar_bip_produto(session.get('setor_atual'), codigo)
+    resultado = processar_bip_produto(
+        session.get('setor_atual'), 
+        codigo,
+        estado,
+        ean_temp,
+        mes_temp
+    )
     
     return jsonify(resultado)
 
@@ -851,7 +826,6 @@ def api_cancelar_produto():
     sucesso, mensagem, produto = cancelar_ultimo_produto(setor, ean)
     
     if sucesso:
-        # Remove da lista temporária também
         global bip_temp_produtos
         bip_temp_produtos = [p for p in bip_temp_produtos if not (p['ean'] == ean)]
         
@@ -861,7 +835,7 @@ def api_cancelar_produto():
 
 @app.route('/api/produtos/adicionar-bip', methods=['POST'])
 def api_adicionar_produto_bip():
-    """Adiciona produto vindo do modo bip - CORRIGIDO"""
+    """Adiciona produto vindo do modo bip"""
     setor = session.get('setor_atual')
     if not setor:
         return jsonify({'erro': 'Setor não selecionado'}), 400
@@ -878,7 +852,6 @@ def api_adicionar_produto_bip():
     try:
         data_validade = date(int(ano), int(mes), 1)
         
-        # Se não tem descrição, tenta buscar
         if not descricao:
             from backend.core.busca_ean import BuscaEAN
             buscador = BuscaEAN()
@@ -890,7 +863,6 @@ def api_adicionar_produto_bip():
         db = Database()
         todos_produtos = db.carregar_produtos()
         
-        # Remove da lista de prestes retirados
         remover_da_lista_prestes_retirados(ean, setor, data_validade, descricao)
         
         novo_produto = Produto(
@@ -904,7 +876,6 @@ def api_adicionar_produto_bip():
         todos_produtos.append(novo_produto)
         
         if db.salvar_produtos(todos_produtos):
-            # Adiciona à lista temporária
             global bip_temp_produtos
             bip_temp_produtos.append({
                 'ean': ean,
@@ -922,7 +893,7 @@ def api_adicionar_produto_bip():
             })
         else:
             return jsonify({'erro': 'Erro ao salvar'}), 500
-            
+    
     except Exception as e:
         return jsonify({'erro': str(e)}), 500
 
@@ -930,12 +901,11 @@ def api_adicionar_produto_bip():
 def api_produtos_bip_temp():
     """Retorna produtos da sessão atual de bip"""
     global bip_temp_produtos
-    return jsonify({'produtos': bip_temp_produtos[-10:]})  # Últimos 10
+    return jsonify({'produtos': bip_temp_produtos[-10:]})
 
 # ============================================
 # INICIALIZAÇÃO (para desenvolvimento local)
 # ============================================
-
 if __name__ == '__main__':
     os.makedirs(app.config['DATA_DIR'], exist_ok=True)
     print("\n" + "=" * 60)

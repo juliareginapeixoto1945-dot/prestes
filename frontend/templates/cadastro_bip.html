@@ -1,10 +1,9 @@
 {% extends "base.html" %}
-
 {% block content %}
 <div class="container mt-4">
     <div class="card">
-        <div class="card-header bg-primary text-white">
-            <h5>📱 MODO BIP - CADASTRO RÁPIDO</h5>
+        <div class="card-header" style="background: var(--accent-gradient); border: none;">
+            <h5 class="text-white mb-0">📱 MODO BIP - CADASTRO RÁPIDO</h5>
         </div>
         <div class="card-body">
             <div class="alert alert-info">
@@ -15,7 +14,7 @@
                 4. O produto será registrado automaticamente!<br>
                 5. Se errar, bipe o código CANCELAR e depois o produto
             </div>
-            
+
             <div class="row">
                 <div class="col-md-8 offset-md-2">
                     <div class="card">
@@ -25,26 +24,24 @@
                         <div class="card-body">
                             <input type="text" class="form-control form-control-lg" 
                                    id="bip-input" placeholder="Aguardando código..." autofocus>
-                            
+
                             <div class="mt-3" id="status-bip">
                                 <div class="alert alert-secondary">
                                     👆 Bipe o código do PRODUTO
                                 </div>
                             </div>
-                            
+
                             <div class="mt-3" id="info-produto" style="display: none;">
                                 <div class="alert alert-success" id="info-texto"></div>
                             </div>
-                            
+
                             <div class="mt-4">
                                 <h6>📋 Códigos Rápidos:</h6>
-                                <div class="row" id="codigos-rapidos">
-                                    <!-- Será preenchido via JavaScript -->
-                                </div>
+                                <div class="row" id="codigos-rapidos"></div>
                             </div>
                         </div>
                     </div>
-                    
+
                     <div class="card mt-3">
                         <div class="card-header bg-info text-white">
                             <h5 class="mb-0">📦 Produtos da Sessão</h5>
@@ -65,6 +62,7 @@ let estado = 'AGUARDANDO_PRODUTO';
 let ean_produto = null;
 let mes = null;
 let codigo_mes = null;
+let codigo_ano = null;
 let produtos_temp = [];
 
 // Códigos de validade (carregados do servidor)
@@ -80,9 +78,9 @@ fetch('/api/codigos-validade')
 
 function mostrarCodigosRapidos() {
     if (!codigosValidade) return;
-    
+
     let html = '<div class="row">';
-    
+
     // Meses
     html += '<div class="col-md-6"><h6>Meses:</h6>';
     codigosValidade.meses.forEach(m => {
@@ -90,7 +88,7 @@ function mostrarCodigosRapidos() {
         html += `${m.nome}: ${m.codigo_13}</span> `;
     });
     html += '</div>';
-    
+
     // Anos
     html += '<div class="col-md-6"><h6>Anos:</h6>';
     codigosValidade.anos.forEach(a => {
@@ -98,13 +96,13 @@ function mostrarCodigosRapidos() {
         html += `${a.ano}: ${a.codigo_13}</span> `;
     });
     html += '</div>';
-    
+
     // Cancelar
     html += '<div class="col-12 mt-2">';
     html += `<span class="badge bg-danger m-1" onclick="usarCodigo('${codigosValidade.cancelar}')">`;
     html += `🚫 CANCELAR: ${codigosValidade.cancelar}</span>`;
     html += '</div>';
-    
+
     html += '</div>';
     document.getElementById('codigos-rapidos').innerHTML = html;
 }
@@ -117,11 +115,11 @@ function usarCodigo(codigo) {
 function processarBip() {
     const codigo = document.getElementById('bip-input').value.trim();
     if (!codigo) return;
-    
+
     fetch('/api/bip/processar', {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({codigo: codigo})
+        body: JSON.stringify({codigo: codigo, estado: estado, ean_temp: ean_produto, mes_temp: mes})
     })
     .then(response => response.json())
     .then(data => {
@@ -135,18 +133,26 @@ function atualizarStatus(data) {
     const statusDiv = document.getElementById('status-bip');
     const infoDiv = document.getElementById('info-produto');
     const infoTexto = document.getElementById('info-texto');
-    
+
     if (data.tipo === 'cancelar') {
         estado = 'AGUARDANDO_CANCELAR';
         statusDiv.innerHTML = '<div class="alert alert-danger">🚫 Modo CANCELAR ativado! Bipe o produto a cancelar.</div>';
         return;
     }
-    
-    if (data.tipo === 'erro') {
-        statusDiv.innerHTML = `<div class="alert alert-danger">❌ ${data.mensagem}</div>`;
+
+    if (data.tipo === 'erro' || data.tipo === 'erro_descricao') {
+        statusDiv.innerHTML = `<div class="alert alert-danger">${data.mensagem}</div>`;
+        setTimeout(() => {
+            if (estado === 'AGUARDANDO_MES' || estado === 'AGUARDANDO_ANO') {
+                estado = 'AGUARDANDO_PRODUTO';
+                ean_produto = null;
+                mes = null;
+                statusDiv.innerHTML = '<div class="alert alert-secondary">👆 Aguardando próximo produto... Bipe o código do PRODUTO</div>';
+            }
+        }, 2000);
         return;
     }
-    
+
     if (data.tipo === 'mes') {
         mes = data.valor;
         codigo_mes = data.codigo;
@@ -154,10 +160,9 @@ function atualizarStatus(data) {
         statusDiv.innerHTML = `<div class="alert alert-success">✅ ${data.mensagem} - Agora bipe o ANO</div>`;
         return;
     }
-    
+
     if (data.tipo === 'ano') {
         if (estado === 'AGUARDANDO_ANO' && ean_produto && mes) {
-            // Completou o cadastro
             finalizarCadastro(ean_produto, mes, data.valor, codigo_mes, data.codigo);
         } else {
             estado = 'AGUARDANDO_PRODUTO';
@@ -167,39 +172,31 @@ function atualizarStatus(data) {
         }
         return;
     }
-    
+
     if (data.tipo === 'produto') {
         if (estado === 'AGUARDANDO_CANCELAR') {
-            // Cancelar produto
             cancelarProduto(data.ean);
             estado = 'AGUARDANDO_PRODUTO';
             return;
         }
-        
+
         ean_produto = data.ean;
         estado = 'AGUARDANDO_MES';
-        
-        if (data.encontrado) {
-            infoDiv.style.display = 'block';
-            infoTexto.innerHTML = `✅ Produto: ${data.descricao}`;
-        } else {
-            infoDiv.style.display = 'block';
-            infoTexto.innerHTML = `⚠️ Produto não encontrado. Digite a descrição após o ano.`;
-        }
-        
+
+        infoDiv.style.display = 'block';
+        infoTexto.innerHTML = `✅ Produto: ${data.descricao}`;
         statusDiv.innerHTML = '<div class="alert alert-success">✅ Produto reconhecido! Bipe o MÊS de validade</div>';
     }
 }
 
 function finalizarCadastro(ean, mes, ano, cod_mes, cod_ano) {
     let descricao = null;
-    
-    // Verifica se há uma descrição manual
+
     const descricaoManual = document.getElementById('descricao-manual');
     if (descricaoManual && descricaoManual.value) {
         descricao = descricaoManual.value;
     }
-    
+
     fetch('/api/produtos/adicionar-bip', {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
@@ -217,27 +214,15 @@ function finalizarCadastro(ean, mes, ano, cod_mes, cod_ano) {
         if (data.sucesso) {
             produtos_temp.push(data.produto);
             atualizarListaProdutos();
-            
+
             document.getElementById('status-bip').innerHTML = 
                 '<div class="alert alert-success">✅ Produto registrado! Bipe o próximo PRODUTO</div>';
-            
-            if (document.getElementById('descricao-manual')) {
-                document.getElementById('descricao-manual').value = '';
-                document.getElementById('descricao-manual').style.display = 'none';
-            }
-            
-            // Limpar campo de descrição manual se existir
-            const descricaoManual = document.getElementById('descricao-manual');
-            if (descricaoManual) {
-                descricaoManual.style.display = 'none';
-                descricaoManual.value = '';
-            }
         } else {
             document.getElementById('status-bip').innerHTML = 
                 `<div class="alert alert-danger">❌ Erro: ${data.erro}</div>`;
         }
     });
-    
+
     estado = 'AGUARDANDO_PRODUTO';
     ean_produto = null;
     mes = null;
@@ -272,7 +257,7 @@ function atualizarListaProdutos() {
                 html = '<table class="table table-sm">';
                 html += '<thead><tr><th>EAN</th><th>Descrição</th><th>Validade</th></tr></thead><tbody>';
                 data.produtos.forEach(p => {
-                    html += `<tr><td>${p.ean}</td><td>${p.descricao}</td><td>${p.validade}</td></tr>`;
+                    html += `<tr><td><span class="font-mono">${p.ean}</span></td><td>${p.descricao}</td><td>${p.validade}</td></tr>`;
                 });
                 html += '</tbody></table>';
             } else {
@@ -282,14 +267,12 @@ function atualizarListaProdutos() {
         });
 }
 
-// Event listener para Enter no input
 document.getElementById('bip-input').addEventListener('keypress', function(e) {
     if (e.key === 'Enter') {
         processarBip();
     }
 });
 
-// Atualizar lista a cada 5 segundos
 setInterval(atualizarListaProdutos, 5000);
 </script>
 {% endblock %}

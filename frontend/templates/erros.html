@@ -1,12 +1,16 @@
 {% extends "base.html" %}
-
 {% block content %}
 <div class="container mt-4">
     <div class="card">
-        <div class="card-header bg-warning text-white">
-            <h5>⚠️ Erros do Bip</h5>
+        <div class="card-header" style="background: var(--accent-gradient); border: none;">
+            <h5 class="text-white mb-0">⚠️ Erros do BIP</h5>
         </div>
         <div class="card-body">
+            <div class="alert alert-info">
+                <i class="bi bi-info-circle"></i> 
+                Produtos que deram erro durante o cadastro rápido (BIP) aparecem aqui.
+                Você pode corrigi-los manualmente.
+            </div>
             <div id="lista-erros"></div>
         </div>
     </div>
@@ -20,27 +24,38 @@ function carregarErros() {
             let html = '';
             
             if (data.erros && data.erros.length > 0) {
-                html = `<p>Total: ${data.erros.length} erro(s)</p>`;
+                html = `<p class="text-warning">Total: ${data.erros.length} erro(s) pendente(s)</p>`;
+                html += '<div class="table-responsive">';
                 html += '<table class="table">';
-                html += '<thead><tr><th>EAN</th><th>Motivo</th><th>Ações</th></tr></thead><tbody>';
+                html += '<thead><tr><th>Data</th><th>EAN</th><th>Motivo</th><th>Código Mês</th><th>Código Ano</th><th>Ações</th></tr></thead><tbody>';
                 
                 data.erros.forEach(e => {
-                    html += `<tr>`;
-                    html += `<td>${e.ean}</td>`;
+                    html += `<tr class="table-warning">`;
+                    html += `<td>${e.timestamp || '-'}</td>`;
+                    html += `<td><span class="font-mono">${e.ean}</span></td>`;
                     html += `<td>${e.motivo}</td>`;
+                    html += `<td>${e.codigo_mes || '-'}</td>`;
+                    html += `<td>${e.codigo_ano || '-'}</td>`;
                     html += `<td>`;
-                    html += `<button class="btn btn-sm btn-success" onclick="resolverErro('${e.ean}')">Resolver</button> `;
-                    html += `<button class="btn btn-sm btn-danger" onclick="descartarErro('${e.ean}')">Descartar</button>`;
+                    html += `<button class="btn btn-sm btn-success me-1" onclick="resolverErro('${e.ean}')" title="Resolver"><i class="bi bi-check-circle"></i></button>`;
+                    html += `<button class="btn btn-sm btn-danger" onclick="descartarErro('${e.ean}')" title="Descartar"><i class="bi bi-trash"></i></button>`;
                     html += `</td>`;
                     html += `</tr>`;
                 });
                 
                 html += '</tbody></table>';
+                html += '</div>';
+                html += '<button class="btn btn-warning mt-3" onclick="resolverTodos()"><i class="bi bi-check-all"></i> Resolver Todos</button>';
+                html += ' <button class="btn btn-danger mt-3" onclick="limparTodos()"><i class="bi bi-trash"></i> Limpar Todos</button>';
             } else {
-                html = '<div class="alert alert-success">Nenhum erro pendente!</div>';
+                html = '<div class="alert alert-success">✅ Nenhum erro pendente!</div>';
             }
             
             document.getElementById('lista-erros').innerHTML = html;
+        })
+        .catch(error => {
+            console.error(error);
+            document.getElementById('lista-erros').innerHTML = '<div class="alert alert-danger">Erro ao carregar lista de erros</div>';
         });
 }
 
@@ -48,8 +63,8 @@ function resolverErro(ean) {
     const descricao = prompt('Digite a descrição do produto:');
     if (!descricao) return;
     
-    const mes = prompt('Digite o mês (MM):');
-    const ano = prompt('Digite o ano (AAAA):');
+    const mes = prompt('Digite o mês de validade (MM):');
+    const ano = prompt('Digite o ano de validade (AAAA):');
     
     if (!mes || !ano) return;
     
@@ -61,16 +76,20 @@ function resolverErro(ean) {
     .then(response => response.json())
     .then(data => {
         if (data.sucesso) {
-            alert('✅ Erro resolvido!');
+            alert('✅ Produto registrado com sucesso!');
             carregarErros();
         } else {
-            alert('Erro ao resolver');
+            alert('❌ Erro ao resolver: ' + (data.erro || 'Erro desconhecido'));
         }
+    })
+    .catch(error => {
+        alert('Erro ao conectar com servidor');
+        console.error(error);
     });
 }
 
 function descartarErro(ean) {
-    if (confirm('Descartar este erro?')) {
+    if (confirm('Descartar este erro? O produto não será cadastrado.')) {
         fetch('/api/erros/descartar', {
             method: 'POST',
             headers: {'Content-Type': 'application/json'},
@@ -78,8 +97,81 @@ function descartarErro(ean) {
         })
         .then(response => response.json())
         .then(data => {
-            if (data.sucesso) carregarErros();
+            if (data.sucesso) {
+                carregarErros();
+            } else {
+                alert('Erro ao descartar');
+            }
         });
+    }
+}
+
+function resolverTodos() {
+    if (confirm('Resolver TODOS os erros? Você precisará digitar os dados para cada um.')) {
+        fetch('/api/erros')
+            .then(response => response.json())
+            .then(data => {
+                if (data.erros && data.erros.length > 0) {
+                    processarErrosSequencial(data.erros);
+                } else {
+                    alert('Nenhum erro pendente');
+                }
+            });
+    }
+}
+
+function processarErrosSequencial(erros, index = 0) {
+    if (index >= erros.length) {
+        alert('✅ Todos os erros foram processados!');
+        carregarErros();
+        return;
+    }
+    
+    const erro = erros[index];
+    const descricao = prompt(`Produto ${index + 1}/${erros.length}\nEAN: ${erro.ean}\nDigite a descrição:`);
+    
+    if (!descricao) {
+        if (confirm('Pular este erro?')) {
+            processarErrosSequencial(erros, index + 1);
+        }
+        return;
+    }
+    
+    const mes = prompt(`Produto ${index + 1}/${erros.length}\nDigite o mês (MM):`);
+    const ano = prompt(`Produto ${index + 1}/${erros.length}\nDigite o ano (AAAA):`);
+    
+    if (mes && ano) {
+        fetch('/api/erros/resolver', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({ean: erro.ean, descricao, mes, ano})
+        })
+        .then(response => response.json())
+        .then(data => {
+            if (data.sucesso) {
+                alert(`✅ Produto ${index + 1} registrado!`);
+            } else {
+                alert(`❌ Erro ao registrar produto ${index + 1}`);
+            }
+            processarErrosSequencial(erros, index + 1);
+        });
+    } else {
+        processarErrosSequencial(erros, index + 1);
+    }
+}
+
+function limparTodos() {
+    if (confirm('⚠️ Limpar TODOS os erros? Esta ação não pode ser desfeita.')) {
+        fetch('/api/erros/limpar-todos', {method: 'POST'})
+            .then(response => response.json())
+            .then(data => {
+                if (data.sucesso) {
+                    alert('✅ Todos os erros foram removidos!');
+                    carregarErros();
+                } else {
+                    alert('Erro ao limpar erros');
+                }
+            });
     }
 }
 

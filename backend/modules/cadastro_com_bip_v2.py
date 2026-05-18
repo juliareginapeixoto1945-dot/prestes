@@ -1,12 +1,10 @@
 # ============================================
 # MÓDULO DE CADASTRO COM BIP - WEB VERSION
 # ============================================
-
 import json
 from datetime import date
 from pathlib import Path
 from typing import List, Dict, Optional
-
 from ..core.database import Database
 from ..core.models import Produto
 from ..core.busca_ean import BuscaEAN
@@ -37,20 +35,37 @@ def salvar_erros(erros: List[Dict]):
     except Exception as e:
         print(f"Erro ao salvar erros: {e}")
 
-def adicionar_erro(setor: str, ean: str, motivo: str, codigo_mes: str = None, codigo_ano: str = None):
+def adicionar_erro(setor: Optional[str], ean: str, motivo: str, codigo_mes: str = None, codigo_ano: str = None):
     """Adiciona um erro à lista"""
     erros = carregar_erros()
+    
+    # Verifica se já existe erro igual para não duplicar
+    for e in erros:
+        if e['ean'] == ean and e['setor'] == setor and e['motivo'] == motivo:
+            return
+    
     erros.append({
         'setor': setor,
         'ean': ean,
         'motivo': motivo,
         'codigo_mes': codigo_mes,
         'codigo_ano': codigo_ano,
-        'timestamp': str(date.today())
+        'timestamp': date.today().strftime("%d/%m/%Y")
     })
     salvar_erros(erros)
+    print(f"✅ Erro registrado: {ean} - {motivo}")
 
-def processar_bip_produto(setor: str, codigo: str) -> dict:
+def remover_erro(ean: str, setor: Optional[str]):
+    """Remove um erro da lista após ser resolvido"""
+    erros = carregar_erros()
+    novos_erros = [e for e in erros if not (e['ean'] == ean and e['setor'] == setor)]
+    if len(novos_erros) != len(erros):
+        salvar_erros(novos_erros)
+        return True
+    return False
+
+def processar_bip_produto(setor: Optional[str], codigo: str, estado_atual: str = 'AGUARDANDO_PRODUTO', 
+                          ean_temp: str = None, mes_temp: int = None) -> dict:
     """
     Processa um código bipado
     Retorna um dicionário com o resultado
@@ -88,20 +103,30 @@ def processar_bip_produto(setor: str, codigo: str) -> dict:
         buscador = BuscaEAN()
         descricao = buscador.buscar(codigo, tentar_online=True)
         
+        if not descricao:
+            # REGISTRA ERRO: Descrição não encontrada
+            adicionar_erro(setor, codigo, "Descrição não encontrada no banco de dados")
+            return {
+                'tipo': 'erro_descricao',
+                'ean': codigo,
+                'mensagem': '❌ Descrição não encontrada! Erro registrado. Vá em "Erros do BIP" para corrigir.'
+            }
+        
         return {
             'tipo': 'produto',
             'ean': codigo,
             'descricao': descricao,
-            'encontrado': descricao is not None
+            'encontrado': True
         }
     
-    # Se não for nada reconhecido
+    # Se não for EAN válido, registra erro
+    adicionar_erro(setor, codigo, "Código inválido (não é EAN, mês ou ano)")
     return {
         'tipo': 'erro',
-        'mensagem': 'Código não reconhecido'
+        'mensagem': f'❌ Código "{codigo}" não reconhecido! Erro registrado.'
     }
 
-def cancelar_ultimo_produto(setor: str, ean: str) -> tuple:
+def cancelar_ultimo_produto(setor: Optional[str], ean: str) -> tuple:
     """
     Cancela o último produto cadastrado com o EAN especificado
     Retorna (sucesso, mensagem, produto)
@@ -120,8 +145,8 @@ def cancelar_ultimo_produto(setor: str, ean: str) -> tuple:
     
     # Remove do banco de dados
     novos_produtos = [p for p in todos_produtos 
-                      if not (p.ean == ean and p.validade == ultimo.validade 
-                              and p.setor == setor and p.descricao == ultimo.descricao)]
+                     if not (p.ean == ean and p.validade == ultimo.validade 
+                             and p.setor == setor and p.descricao == ultimo.descricao)]
     
     if db.salvar_produtos(novos_produtos):
         return True, f"Produto '{ultimo.descricao}' cancelado", ultimo
